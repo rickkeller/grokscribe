@@ -5,6 +5,7 @@ description = "Local archiver for a Grok official data export"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+  "click>=8,<9",
   "pydantic>=2.10,<3",
   "PyYAML>=6,<7",
   "typer>=0.15,<1",
@@ -14,7 +15,7 @@ dependencies = [
 dev = ["pytest>=8,<9"]
 
 [project.scripts]
-grokscribe = "grokscribe.cli:app"
+grokscribe = "grokscribe.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.9.26,<0.10"]

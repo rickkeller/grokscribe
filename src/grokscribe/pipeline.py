@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from grokscribe.archive import note_path, preserve_outside, render_day, write_atomic
 from grokscribe.parser import Record, parse_export
+from grokscribe.redaction import mask_sensitive, redact_text
 from grokscribe.state import Index, content_hash
 
 
@@ -16,6 +17,25 @@ class ProcessResult:
     new_messages: int
     files_changed: int
     skipped_empty: int
+    masks: tuple[tuple[str, int], ...] = ()
+
+
+class StrictBlocked(Exception):
+    """A --strict run found a match and did not rewrite the note."""
+
+    def __init__(self, path: Path, name: str, line_no: int) -> None:
+        self.path = path
+        self.name = name
+        self.line_no = line_no
+        super().__init__(name)
+
+
+def _redacted(record: Record, *, broad: bool) -> Record:
+    return replace(
+        record,
+        title=redact_text(record.title, broad=broad),
+        text=redact_text(record.text, broad=broad),
+    )
 
 
 def _merge(day: str, incoming: list[Record], stored: list[Record]) -> list[Record]:
@@ -32,8 +52,11 @@ def process(
     timezone: str,
     *,
     broad: bool = False,
+    strict: bool = False,
 ) -> ProcessResult:
-    export = parse_export(export_path, timezone, broad=broad)
+    export = parse_export(export_path, timezone, broad=broad, redact=False)
+    raw_by_id = {record.identity: record for record in export.records}
+    export.records = [_redacted(record, broad=broad) for record in export.records]
     index = Index(state_path)
     try:
         known = index.identities()
@@ -57,20 +80,37 @@ def process(
         now = datetime.now(UTC)
         changed = 0
         written: list[Record] = []
+        mask_log: list[tuple[str, int]] = []
+
+        def _rendered(day: str, merged: list[Record], new_count: int) -> tuple[Path, str]:
+            target = note_path(archive_root, day)
+            rows = [raw_by_id.get(record.identity, record) for record in merged]
+            generated = render_day(day, rows, new_count=new_count, processed_at=now)
+            if target.exists():
+                generated = preserve_outside(target.read_text(encoding="utf-8"), generated)
+            return target, generated
+
+        if strict:
+            for day in sorted(changed_days):
+                merged = _merge(day, by_day.get(day, []), index.day(day))
+                new_count = sum(1 for record in merged if record.identity not in known)
+                target, generated = _rendered(day, merged, new_count)
+                _masked, events = mask_sensitive(generated, broad=broad)
+                if events:
+                    raise StrictBlocked(target, events[0][0], events[0][1])
         for day in sorted(changed_days):
             merged = _merge(day, by_day.get(day, []), index.day(day))
             new_count = sum(1 for record in merged if record.identity not in known)
-            target = note_path(archive_root, day)
-            generated = render_day(day, merged, new_count=new_count, processed_at=now)
-            if target.exists():
-                generated = preserve_outside(target.read_text(encoding="utf-8"), generated)
-                if target.read_text(encoding="utf-8") == generated:
-                    written.extend(merged)
-                    continue
-            write_atomic(target, generated)
+            target, generated = _rendered(day, merged, new_count)
+            masked, events = mask_sensitive(generated, broad=broad)
+            if target.exists() and target.read_text(encoding="utf-8") == masked:
+                written.extend(merged)
+                continue
+            write_atomic(target, masked)
             written.extend(merged)
             changed += 1
+            mask_log.extend(events)
         index.upsert(written)
-        return ProcessResult(len(pending), changed, export.stats.skipped_empty)
+        return ProcessResult(len(pending), changed, export.stats.skipped_empty, tuple(mask_log))
     finally:
         index.close()

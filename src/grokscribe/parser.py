@@ -159,7 +159,14 @@ def _presence(asset_id: str, assets: set[str], known: bool) -> str:
     return "present in export" if asset_id in assets else "not in export"
 
 
-def parse_export(path: Path, timezone: str, *, broad: bool = False, assets_dir: Path | None = None) -> Export:
+def parse_export(
+    path: Path,
+    timezone: str,
+    *,
+    broad: bool = False,
+    assets_dir: Path | None = None,
+    redact: bool = True,
+) -> Export:
     payload, assets, known = load_payload(path, assets_dir)
     conversations = payload.get("conversations")
     if not isinstance(conversations, list):
@@ -176,7 +183,7 @@ def parse_export(path: Path, timezone: str, *, broad: bool = False, assets_dir: 
         if not isinstance(responses, list) or not responses:
             stats.skipped_conversations += 1
             continue
-        title = redact_text(str(conversation.get("title") or ""), broad=broad)
+        title = redact_text(str(conversation.get("title") or ""), broad=broad) if redact else str(conversation.get("title") or "")
         voice = "audio" in (conversation.get("media_types") or [])
         grok_in_x = conversation.get("creation_source") == "grok_in_x"
         conversation_id = str(conversation.get("id") or "")
@@ -192,8 +199,8 @@ def parse_export(path: Path, timezone: str, *, broad: bool = False, assets_dir: 
                 continue
             cards = _cards(response.get("card_attachments_json"))
             text, generated = _clean_message(str(response.get("message") or ""), cards)
-            text = redact_text(text, broad=broad)
-            title = redact_text(title, broad=broad)
+            text = redact_text(text, broad=broad) if redact else text
+            title = redact_text(title, broad=broad) if redact else title
             file_ids = response.get("file_attachments") or []
             attachments = [
                 f"- attachment: {asset_id} ({_presence(str(asset_id), assets, known)})"
@@ -219,7 +226,7 @@ def parse_export(path: Path, timezone: str, *, broad: bool = False, assets_dir: 
             if not voice and parent and child_counts.get(parent, 0) > 1 and response_id != leaf_id:
                 branch = "alternate"
             local = when.astimezone(zone)
-            sender = "You" if str(response.get("sender") or "").lower() == "human" else "Grok"
+            sender = "Rick" if str(response.get("sender") or "").lower() == "human" else "Grok"
             model = ""
             metadata = response.get("metadata") if isinstance(response.get("metadata"), dict) else {}
             request_meta = metadata.get("request_metadata") if isinstance(metadata.get("request_metadata"), dict) else {}
@@ -254,7 +261,7 @@ def parse_export(path: Path, timezone: str, *, broad: bool = False, assets_dir: 
             stats.skipped_time += 1
             continue
         local = when.astimezone(zone)
-        prompt = redact_text(str(post.get("original_prompt") or ""), broad=broad)
+        prompt = redact_text(str(post.get("original_prompt") or ""), broad=broad) if redact else str(post.get("original_prompt") or "")
         post_id = str(post.get("id") or "")
         records.append(
             Record(
